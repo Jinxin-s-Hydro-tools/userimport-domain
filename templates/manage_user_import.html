@@ -96,7 +96,7 @@
     </div></div>
     <div data-pwd-select>
       <div class="row"><div class="column">
-        <label>选择用户（可搜索用户名或 UID，多选）
+        <label>选择用户（可搜索用户名或 UID，多选；多个用户名用空格隔开，按回车批量选择）
           <input name="pwd_uids" type="text" class="textbox" autocomplete="off">
         </label>
         <p class="help-text" data-pwd-count>已选择 0 名用户</p>
@@ -237,6 +237,53 @@ window.Hydro.extraPages.push(() => {
       }
     }
   );
+  let resolvingUsers = false;
+  // 捕获回车，避免原生选择器把整串用户名当作一个候选项选中。
+  selector.container.addEventListener('keydown', async (event) => {
+    if (event.key !== 'Enter' || event.isComposing || event.keyCode === 229) return;
+    const input = event.target;
+    if (input.tagName !== 'INPUT') return;
+    const query = input.value.trim();
+    if (!query) return;
+    event.preventDefault();
+    event.stopPropagation();
+    if (resolvingUsers) return;
+    resolvingUsers = true;
+    input.readOnly = true;
+    preview.disabled = true;
+    submit.disabled = true;
+    messages.textContent = '正在匹配用户名…';
+    const names = [...new Set(query.split(/\s+/u))];
+    const matched = [];
+    const missing = [];
+    try {
+      for (const name of names) {
+        const users = await selector.options.props.queryItems(name);
+        const user = users.find((item) => item.uname.toLowerCase() === name.toLowerCase())
+          || (/^\d+$/.test(name) ? users.find((item) => item._id === Number(name)) : null);
+        if (user) matched.push(user);
+        else missing.push(name);
+      }
+      // getSelectedItemKeys 会包含尚未确认的输入，清空查询后再读取已选项。
+      selector.ref.setQuery('');
+      const keys = new Set(selector.ref.getSelectedItemKeys());
+      for (const user of matched) keys.add(String(user._id));
+      selector.ref.setSelectedKeys([...keys]);
+      selector.close();
+      // 等待选择器的 onChange 更新完成，再显示匹配结果。
+      setTimeout(() => {
+        messages.textContent = `匹配到 ${new Set(matched.map((user) => user._id)).size} 名用户，已合并到已选名单。`
+          + (missing.length ? `\n未找到：${missing.join('、')}` : '');
+      }, 0);
+    } catch (error) {
+      messages.textContent = `匹配失败：${error.message || error}，请按回车重试。`;
+    } finally {
+      resolvingUsers = false;
+      input.readOnly = false;
+      preview.disabled = false;
+      submit.disabled = false;
+    }
+  }, true);
   let groupSelector;
   function selectedGroups() {
     if (!groupSelector) return [];
@@ -282,6 +329,7 @@ window.Hydro.extraPages.push(() => {
     messages.textContent = "";
   });
   async function run(draft) {
+    if (resolvingUsers) return;
     const selected = mode.value === "select";
     const selectedUids = selector.value();
     const uids = Array.isArray(selectedUids) ? selectedUids : [];
